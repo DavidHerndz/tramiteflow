@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {config,permitted} from './mobile.mjs';
+const env={TF_VPN_IP:'100.90.0.1',TF_PHONES:'100.90.0.2,100.90.0.3'};
+const interfaces={wt0:[{address:env.TF_VPN_IP,internal:false}]};
+const c=config(env,true,interfaces);
+assert.equal(config({},true),null);
+for(const ip of ['0.0.0.0','192.168.0.1','100.90.0.4','127.0.0.1'])assert.throws(()=>config({...env,TF_VPN_IP:ip},true,interfaces));
+assert.throws(()=>config(env,false,interfaces),/HTTPS/);
+assert.throws(()=>config({...env,TF_PHONES:''},true,interfaces));
+const check=(ip,origin,host=c.host)=>permitted(c,{socket:{remoteAddress:ip},method:'POST',headers:{host,origin}});
+assert.ok(check('100.90.0.2',c.origin));
+assert.ok(!check('100.90.0.2','http://example.com'));
+assert.ok(!check('100.90.0.2',null));
+assert.ok(!check('100.90.0.4',c.origin));
+assert.ok(!check('100.90.0.3',c.origin,'localhost:8443'));
+console.log('OK: validación de IP, dispositivos, origen y requisito de HTTPS fuera de demo.');

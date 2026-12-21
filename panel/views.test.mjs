@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {openStore,week,mxDate} from './core.mjs';
+import {createCuts} from './cuts.mjs';
+import {createAI} from './ai.mjs';
+import {createStatements} from './statements.mjs';
+const dir=mkdtempSync(join(tmpdir(),'tf-send-render-')),s=openStore(join(dir,'test.sqlite'),true);
+try{
+ const p=s.state(week().start),cuts=createCuts(s,{demo:true}),ai=createAI(s);
+ const user={id:1,name:'Admin',username:'admin',role:'admin'};
+ const q={ops:{debts:[],local:true},...p,review:ai.suggestions(p.review),ai:ai.state(),cut:cuts.info(p.period.start),wa:{state:'disconnected'},groups:[],today:mxDate(),user,accounts:[{...user,active:true}],audit:[],statements:createStatements(s,cuts,{demo:true}).state(p.period.start)};
+ const els=new Map(),doc={querySelectorAll(){return []},querySelector(sel){if(!els.has(sel))els.set(sel,{addEventListener(){},classList:{toggle(){},remove(){}},innerHTML:''});return els.get(sel)},addEventListener(){}};
+ const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
+ const code=readFileSync(new URL('./public/app.js',import.meta.url),'utf8');
+ const app=await new AsyncFunction('document','fetch','setInterval',code+'\nreturn {views,change(q){S=q},allowed};')(doc,async()=>({ok:true,json:async()=>q}),()=>{});
+ app.change({...q,demo:false,team:{members:[],pending:null},template:[]});
+ assert.match(app.views.wa(),/Agregar empleado/);
+ assert.match(app.views.users(),/Tarifa Díaz/);
+ assert.match(app.views.orders(),/pedidos nuevos/);
+ app.change(q);
+ assert.match(app.views.send(),/Primero cierra/);
+ cuts.close(p.period.start,true);
+ app.change({...q,cut:cuts.info(p.period.start),statements:createStatements(s,cuts,{demo:true}).state(p.period.start)});
+ assert.match(app.views.send(),/Simular todas las disponibles/);
+ assert.match(app.views.send(),/Ver mensaje/);
+ assert.match(app.views.send(),/PDF/);assert.match(app.views.debts(),/Adeudos/);assert.match(app.views.settings(),/Crear respaldo/);
+ app.change({...q,production:true,capture:{active:false},groups:[]});
+ assert.match(app.views.wa(),/Activar captura desde ahora/);
+ app.change({...q,user:{...user,role:'auxiliar'}});
+ assert.equal(app.allowed('nav-send'),false);
+ console.log('OK: vistas de corte abierto/cerrado, activación y permisos renderizadas con DOM simulado.');
+}finally{s.db.close();rmSync(dir,{recursive:true,force:true});}

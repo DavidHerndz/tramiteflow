@@ -1,0 +1,16 @@
+node_modules/
+.env
+.env.*
+!.env.example
+auth_info/
+auth_session/
+sessions/
+*.log
+*.db
+*.sqlite
+dist/
+coverage/
+backups/
+data/
+__pycache__/
+.venv/

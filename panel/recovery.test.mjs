@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {openStore,mxDate} from './core.mjs';
+import {createCaptureGate} from './activation.mjs';
+import {recovery} from './recovery.mjs';
+const dir=mkdtempSync(join(tmpdir(),'turno-')),dbFile=join(dir,'test.sqlite');
+let t=Date.now()+60000,store,gate,sync;
+function boot(){
+ store=openStore(dbFile);
+ gate=createCaptureGate(store,{production:true,clock:()=>new Date(t)});
+ sync=recovery(store.db,gate,()=>t);
+}
+try{
+ boot();
+ const groupId='test@g.us';
+ store.addClient({name:'Prueba',groupId});
+ const item=(sourceId,at,g=groupId)=>({sourceId,groupId:g,text:'2 CURP',at:new Date(at),replay:true});
+ const deliver=m=>sync.receive(m,x=>store.capture({...x,day:mxDate(x.at)}));
+ sync.status(true);
+ assert.equal(deliver(item('antes',t)),undefined);
+ gate.activate({connected:true,confirm:true,groups:[{id:groupId}],actor:'admin'});
+ sync.tick();
+ t+=50000;sync.tick();
+ const last=t;store.db.close();t+=36000000;
+ boot();
+ assert.equal(sync.read().since,last);
+ assert.throws(()=>sync.ensure());
+ assert.equal(deliver(item('historia',last-50000)),undefined);
+ assert.equal(deliver(item('otro',last+2000,'x@g.us')),undefined);
+ const m=item('pedido',last+600000);
+ assert.equal(deliver(m).status,'registered');
+ sync.status(true);
+ assert.equal(deliver(m).duplicate,true);
+ assert.equal(sync.read().received,1);
+ assert.equal(store.db.prepare('SELECT sum(qty) as n FROM orders').get().n,2);
+ const rev=sync.read().rev;
+ sync.status(false);assert.throws(()=>sync.confirm(rev));
+ sync.status(true);assert.throws(()=>sync.confirm(rev));sync.confirm(sync.read().rev);
+ sync.ensure();
+ t+=150000;sync.tick();assert.throws(()=>sync.ensure());
+ sync.confirm(sync.read().rev);sync.ensure();
+ sync.fault();assert.throws(()=>sync.ensure());
+ assert.equal(sync.read().faults,1);
+ store.db.close();t+=36000000;boot();
+ assert.equal(sync.read().faults,1);
+ assert.equal(deliver(m),undefined);assert.equal(store.db.prepare("SELECT count(*) AS n FROM orders").get().n,1);
+ console.log('OK: 10 horas sin conexión, reinicio, eventos tardíos, historial, grupos, duplicados, suspensión, confirmación y cierre.');
+}finally{store.db.close();rmSync(dir,{recursive:true,force:true})}

@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {openStore} from './core.mjs';
+import {createCaptureGate} from './activation.mjs';
+const dir=mkdtempSync(join(tmpdir(),'tf-start-'));
+let s;
+try{
+ const path=join(dir,'production.sqlite');
+ let now=new Date('2026-12-17T19:00:00.500Z');
+ s=openStore(path);
+ const gate=createCaptureGate(s,{production:true,clock:()=>now});
+ assert.equal(gate.state().active,false);
+ assert.equal(gate.accept({at:now}),false);
+ assert.throws(()=>gate.activate({confirm:true,connected:true,groups:[],actor:'admin'}),/autoriza/i);
+ s.addClient({name:'Ficticia',groupId:'group@g.us'});
+ const arg={confirm:true,connected:true,groups:[{id:'group@g.us'}],actor:'admin'};
+ assert.throws(()=>gate.activate({...arg,confirm:false}),/confirma/i);
+ const active=gate.activate(arg);
+ assert.equal(active.startsAt,'2026-12-17T19:00:01.000Z');
+ assert.equal(gate.accept({at:new Date('2026-12-17T19:00:00.000Z')}),false);
+ assert.equal(gate.accept({at:new Date('2026-12-10T19:00:00.000Z')}),false);
+ assert.equal(gate.accept({at:new Date('2026-12-17T19:00:01.000Z')}),true);
+ assert.equal(gate.accept({at:new Date('2026-12-17T20:00:01.000Z')}),false);
+ assert.equal(gate.accept({at:new Date('invalid')}),false);
+ assert.throws(()=>gate.activate(arg),/ya está fijada/i);
+ s.db.close();s=openStore(path);
+ now=new Date('2026-12-18T19:00:00.000Z');
+ const after=createCaptureGate(s,{production:true,clock:()=>now});
+ assert.equal(after.state().startsAt,active.startsAt);
+ assert.equal(after.accept({at:new Date('2026-12-17T19:00:00.000Z')}),false);
+ assert.equal(after.accept({at:new Date('2026-12-17T19:00:01.000Z')}),true);
+ console.log('OK: captura bloqueada antes de activar, requiere grupo autorizado, excluye historial, conserva la fecha al reiniciar y admite mensajes posteriores.');
+}finally{s?.db.close();rmSync(dir,{recursive:true,force:true});}

@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {openStore,parseMessage,week,mxDate} from './core.mjs';
+const dir=mkdtempSync(join(tmpdir(),'tramiteflow-test-'));
+try{
+const s=openStore(join(dir,'test.sqlite'));
+const sv=s.services(),acta=sv.find(x=>x.name==='Acta de nacimiento'),curp=sv.find(x=>x.name==='CURP');
+assert.deepEqual(parseMessage('Me apoyas con 3 actas de nacimiento y 2 CURP',sv),{kind:'order',items:[{serviceId:acta.id,qty:3},{serviceId:curp.id,qty:2}]});
+assert.equal(parseMessage('Gracias',sv).kind,'ignore');
+assert.equal(parseMessage('Cancela una de las actas',sv).kind,'review');
+assert.equal(parseMessage('Me apoyas con una acta de nacimiento para Juan',sv).kind,'review');
+const c=s.addClient({name:'Demo',groupId:'test'});
+s.rate({clientId:c,serviceId:acta.id,price:'80.50'});
+s.rate({clientId:c,serviceId:curp.id,price:'20'});
+assert.deepEqual(s.capture({groupId:'otro',sourceId:'s1',text:'2 CURP'}),{ignored:true});
+assert.equal(s.capture({groupId:'test',sourceId:'s1',text:'Me apoyas con 3 actas de nacimiento y 2 CURP'}).status,'registered');
+assert.deepEqual(s.capture({groupId:'test',sourceId:'s1',text:'2 CURP'}),{duplicate:true});
+let w=week(), v=s.state(w.start);
+assert.equal(v.orders.length,2);assert.equal(v.orders.reduce((a,o)=>a+o.qty*o.cents,0),28150);
+s.rate({clientId:c,serviceId:acta.id,price:'99'});
+assert.equal(s.state(w.start).orders.find(o=>o.service_id===acta.id).cents,8050);
+assert.equal(s.capture({groupId:'test',sourceId:'s2',text:'Una CFE'}).status,'registered');
+assert.equal(s.state(w.start).orders.find(o=>o.service==='CFE').pricing_pending,1);
+assert.equal(s.state(w.start).review.length,0);
+s.payment({clientId:c,start:w.start,amount:'100'});
+assert.throws(()=>s.payment({clientId:c,start:w.start,amount:'200'}));
+assert.equal(s.state(w.start).payments[0].cents,10000);
+assert.equal(week('2026-12-17').start,'2026-12-12');
+assert.equal(week('2026-12-17').end,'2026-12-18');
+s.db.close();
+console.log('OK: reglas, selección, deduplicación, tarifas históricas, revisión, pagos, período.');
+}finally{rmSync(dir,{recursive:true,force:true});}

@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {openStore,week,mxDate,addDays} from './core.mjs';
+import {createCuts} from './cuts.mjs';
+const dir=mkdtempSync(join(tmpdir(),'tf-cuts-'));
+try{
+ const store=openStore(join(dir,'cut.sqlite')),w=week(),client=store.addClient({name:'Papelería de prueba',groupId:'g'}),curp=store.services().find(s=>s.name==='CURP');
+ store.rate({clientId:client,serviceId:curp.id,price:25});
+ let now=new Date(w.end+'T23:30:00Z'); // Friday 17:30 Mexico City
+ const cuts=createCuts(store,{clock:()=>now});
+ store.capture({groupId:'g',sourceId:'m1',text:'2 CURP',day:w.start});
+ cuts.prepareDue();assert.equal(cuts.info(w.start).status,'open');
+ now=new Date(w.end+'T23:59:00Z');cuts.prepareDue();assert.equal(cuts.info(w.start).status,'open');
+ now=new Date(addDays(w.end,1)+'T00:00:00Z');cuts.prepareDue();assert.equal(cuts.info(w.start).status,'prepared');
+ cuts.prepareDue();assert.equal(cuts.info(w.start).source,'auto');
+ store.capture({groupId:'g',sourceId:'m2',text:'Mensaje ambiguo',day:w.start});
+ assert.throws(()=>cuts.close(w.start,true),/pendientes/);
+ store.resolve(store.state(w.start).review[0].id,{action:'dismiss'});
+ assert.throws(()=>cuts.close(w.start,false),/Confirma/);
+ const first=store.state(w.start).orders[0].id;
+ store.payment({clientId:client,start:w.start,amount:20});
+ const closed=cuts.close(w.start,true);assert.equal(closed.status,'closed');assert.equal(closed.total,5000);assert.equal(closed.qty,2);
+ assert.throws(()=>cuts.close(w.start,true));
+ store.rate({clientId:client,serviceId:curp.id,price:35});
+ store.changeClient(client,{name:'Cambio de nombre'});
+ assert.equal(cuts.info(w.start).orders[0].client,'Papelería de prueba');
+ assert.equal(cuts.info(w.start).orders[0].cents,2500);
+ assert.throws(()=>store.setOrderStatus(first,'cancelado'),/cerrado/);
+ store.setOrderStatus(first,'entregado');
+ store.payment({clientId:client,start:w.start,amount:30});
+ assert.throws(()=>store.payment({clientId:client,start:w.start,amount:1}));
+ store.capture({groupId:'g',sourceId:'m3',text:'3 CURP',day:w.end});
+ assert.equal(store.state(w.start).orders.length,1);
+ const next=addDays(w.start,7),late=store.state(next).orders[0];
+ assert.equal(late.day,w.end);assert.equal(late.billing_start,next);assert.equal(late.qty,3);assert.equal(late.cents,3500);
+ store.capture({groupId:'g',sourceId:'m4',text:'Mensaje ambiguo tardío',day:w.end});
+ assert.equal(store.state(w.start).review.length,0);assert.equal(store.state(next).review.length,1);
+ store.resolve(store.state(next).review[0].id,{action:'register',items:[{serviceId:curp.id,qty:1}]});
+ assert.equal(store.state(next).orders.length,2);
+ assert.equal(cuts.info(w.start).total,5000);
+ store.db.close();console.log('OK: programación viernes, revisión obligatoria, cierre congelado, pagos, cambio de nombre/tarifa y traslado de pedidos tardíos.');
+}finally{rmSync(dir,{recursive:true,force:true});}
